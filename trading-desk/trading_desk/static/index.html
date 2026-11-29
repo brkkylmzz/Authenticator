@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grok Trading Desk</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e;
+          --green:#3fb950; --red:#f85149; --amber:#d29922; --accent:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between;
+           padding:14px 16px; border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; } h1 small { color:var(--muted); font-weight:400; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; }
+  main { display:grid; gap:16px; padding:16px; max-width:1200px; margin:0 auto; }
+  .row { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; overflow-x:auto; }
+  .kpi b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
+  .kpi span { color:var(--muted); font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  td.reason { white-space:normal; min-width:220px; color:var(--muted); }
+  .pos { color:var(--green); } .neg { color:var(--red); }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .BUY { background:#23863633; color:var(--green); } .SELL { background:#da363333; color:var(--red); }
+  .HOLD { background:#9e6a0333; color:var(--amber); }
+  button { background:#21262d; color:var(--text); border:1px solid var(--line); border-radius:6px;
+           padding:6px 12px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--accent); } button.primary { background:#238636; border-color:#2ea043; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .muted { color:var(--muted); font-size:12px; }
+  .warn { background:#9e6a0322; border:1px solid #9e6a03; border-radius:8px; padding:10px 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🤖 Grok Trading Desk <small>· paper trading · kripto + forex</small></h1>
+  <div class="controls">
+    <label><input type="checkbox" id="auto"> Otomatik işlem</label>
+    <button class="primary" id="tickBtn">Şimdi analiz et</button>
+    <button id="resetBtn">Portföyü sıfırla</button>
+  </div>
+</header>
+<main>
+  <div class="warn">⚠️ Bu bir <b>simülasyondur</b>. Gerçek para kullanılmaz ve hiçbir çıktı yatırım tavsiyesi değildir.</div>
+  <div class="row" id="kpis"></div>
+  <div class="card"><h2>Sinyaller</h2><table id="signals"></table><p class="muted" id="meta"></p></div>
+  <div class="card"><h2>Açık pozisyonlar</h2><table id="positions"></table></div>
+  <div class="card"><h2>İşlem geçmişi</h2><table id="trades"></table></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const usd = (v) => v == null ? "–" : v.toLocaleString("tr-TR", {style:"currency", currency:"USD", maximumFractionDigits: v < 10 ? 4 : 2});
+const rate = (v) => v == null ? "–" : v.toLocaleString("tr-TR", {maximumFractionDigits: 5});
+const px = (sym, v) => /^[A-Z]{6}$/.test(sym) && !sym.endsWith("USDT") ? rate(v) : usd(v);
+const pct = (v) => v == null ? "–" : (v * 100).toFixed(2) + "%";
+const cls = (v) => v > 0 ? "pos" : v < 0 ? "neg" : "";
+const time = (t) => t ? new Date(t * 1000).toLocaleString("tr-TR") : "–";
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
+  if (!r.ok) { alert((await r.json()).detail || r.statusText); throw new Error(r.status); }
+  return r.json();
+}
+
+function render(s) {
+  const p = s.portfolio;
+  $("auto").checked = s.auto_trade;
+  $("kpis").innerHTML = [
+    ["Toplam varlık", usd(p.equity), ""],
+    ["Getiri", pct(p.total_return_pct), cls(p.total_return_pct)],
+    ["Nakit", usd(p.cash), ""],
+    ["Gerçekleşen K/Z", usd(p.realized_pnl), cls(p.realized_pnl)],
+    ["Kazanma oranı", pct(p.win_rate), ""],
+  ].map(([k, v, c]) => `<div class="card kpi"><span>${k}</span><b class="${c}">${v}</b></div>`).join("");
+
+  const sig = s.symbols.map(sym => {
+    const x = s.signals[sym], ind = s.indicators[sym] || {};
+    if (!x) return `<tr><td>${sym}</td><td colspan="6" class="muted">Henüz analiz yok</td></tr>`;
+    return `<tr><td><b>${sym}</b> <span class="muted">${x.market === "forex" ? "FX" : "Kripto"}</span></td><td>${px(sym, x.price)}</td><td>${ind.rsi14?.toFixed(1) ?? "–"}</td>
+      <td><span class="badge ${x.action}">${x.action}</span></td><td>${pct(x.confidence)}</td>
+      <td class="muted">${x.source}${x.executed ? " · ✅ işlendi" : ""}</td><td class="reason">${esc(x.reasoning)}</td>
+      <td><button onclick="manual('${sym}','BUY')">Al</button> <button onclick="manual('${sym}','SELL')">Sat</button></td></tr>`;
+  }).join("");
+  $("signals").innerHTML = `<tr><th>Sembol</th><th>Fiyat</th><th>RSI</th><th>Sinyal</th><th>Güven</th><th>Kaynak</th><th>Gerekçe</th><th></th></tr>${sig}`;
+
+  const src = [...new Set(Object.values(s.data_source))].join(", ") || "–";
+  $("meta").textContent = `Analist: ${s.grok_enabled ? "Grok (" + s.grok_model + ")" : "Kural tabanlı (XAI_API_KEY yok)"} · Veri: ${src} · `
+    + `Son analiz: ${time(s.last_tick)} · Min güven ${pct(s.risk.min_confidence)} · SL ${pct(s.risk.stop_loss_pct)} / TP ${pct(s.risk.take_profit_pct)}`
+    + (s.grok_last_error ? ` · Grok hatası: ${s.grok_last_error}` : "");
+
+  $("positions").innerHTML = `<tr><th>Sembol</th><th>Miktar</th><th>Giriş</th><th>Güncel</th><th>Değer</th><th>K/Z</th></tr>` +
+    (p.positions.map(x => `<tr><td>${x.symbol}</td><td>${x.qty.toFixed(6)}</td><td>${px(x.symbol, x.entry_price)}</td>
+      <td>${px(x.symbol, x.current_price)}</td><td>${usd(x.value)}</td>
+      <td class="${cls(x.unrealized_pnl)}">${usd(x.unrealized_pnl)} (${pct(x.unrealized_pct)})</td></tr>`).join("")
+     || `<tr><td colspan="6" class="muted">Açık pozisyon yok</td></tr>`);
+
+  $("trades").innerHTML = `<tr><th>Zaman</th><th>Sembol</th><th>Yön</th><th>Fiyat</th><th>Miktar</th><th>K/Z</th><th>Gerekçe</th></tr>` +
+    (p.trades.map(t => `<tr><td>${time(t.timestamp)}</td><td>${t.symbol}</td><td><span class="badge ${t.side}">${t.side}</span></td>
+      <td>${px(t.symbol, t.price)}</td><td>${t.qty.toFixed(6)}</td><td class="${cls(t.pnl)}">${t.pnl == null ? "–" : usd(t.pnl)}</td>
+      <td class="reason">${esc(t.reason)}</td></tr>`).join("")
+     || `<tr><td colspan="7" class="muted">Henüz işlem yok</td></tr>`);
+}
+
+const refresh = async () => render(await api("/api/status"));
+async function manual(symbol, side) { await api("/api/order", {method:"POST", body: JSON.stringify({symbol, side})}); refresh(); }
+$("tickBtn").onclick = async (e) => { e.target.disabled = true; try { await api("/api/tick", {method:"POST"}); await refresh(); } finally { e.target.disabled = false; } };
+$("resetBtn").onclick = async () => { if (confirm("Portföy sıfırlansın mı?")) { await api("/api/reset", {method:"POST"}); refresh(); } };
+$("auto").onchange = async (e) => { await api("/api/auto-trade", {method:"POST", body: JSON.stringify({enabled: e.target.checked})}); refresh(); };
+refresh(); setInterval(refresh, 15000);
+</script>
+</body>
+</html>
