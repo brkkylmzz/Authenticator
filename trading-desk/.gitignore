@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.env
+desk_state.json
+.pytest_cache/
